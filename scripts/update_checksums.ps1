@@ -1,5 +1,6 @@
 param(
-    [string]$Output = (Join-Path $PSScriptRoot "..\CHECKSUMS.sha256")
+    [string]$Output = (Join-Path $PSScriptRoot "..\CHECKSUMS.sha256"),
+    [string]$ReleaseVersion
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,16 +44,35 @@ if (Test-Path -LiteralPath $distRoot) {
         Where-Object {
             $_.Name -match "^DSTS_RU_Installer_v\d+\.\d+\.\d+\.(zip|exe)$" -or
             $_.Name -match "^DSTS_RU_Payload_v\d+\.\d+\.\d+\.zip$" -or
-            $_.Name -match "^DSTS_RU_Update_v\d+\.\d+\.\d+\.zip$"
+            $_.Name -match "^DSTS_RU_(Update|Manual)_v\d+\.\d+\.\d+\.zip$"
         } |
         Sort-Object @{ Expression = { Get-VersionSortKey $_ } }, Name |
         ForEach-Object { $files.Add($_) }
 }
 
-$lines = foreach ($file in $files) {
-    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $(Get-RelativePath -Base $RepoRoot -Child $file.FullName)"
+$historical = [ordered]@{}
+if ($ReleaseVersion -and (Test-Path -LiteralPath $Output)) {
+    foreach ($line in Get-Content -LiteralPath $Output) {
+        if ($line -match '^([0-9a-f]{64})  (dist/.+)$') {
+            $historical[$Matches[2]] = $line
+        }
+    }
 }
+$releaseSuffix = "_v" + [regex]::Escape($ReleaseVersion) + "\.(zip|exe)$"
+
+$lines = foreach ($file in $files) {
+    $relative = Get-RelativePath -Base $RepoRoot -Child $file.FullName
+    if ($ReleaseVersion -and $relative.StartsWith('dist/') -and $relative -notmatch $releaseSuffix) {
+        if ($historical.Contains($relative)) {
+            $historical[$relative]
+            $historical.Remove($relative)
+        }
+        continue
+    }
+    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $relative"
+}
+$lines = @($lines) + @($historical.Values)
 
 [System.IO.File]::WriteAllText($Output, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
-Write-Host "Wrote $($files.Count) checksums to $Output"
+Write-Host "Wrote $($lines.Count) checksums to $Output"

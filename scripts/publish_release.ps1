@@ -22,8 +22,8 @@ $NotesFile = [System.IO.Path]::GetFullPath($NotesFile)
 
 $Assets = @(
     (Join-Path $RepoRoot "dist\DSTS_RU_Installer_v$Version.exe"),
-    (Join-Path $RepoRoot "dist\DSTS_RU_Installer_v$Version.zip"),
-    (Join-Path $RepoRoot "dist\DSTS_RU_Update_v$Version.zip")
+    (Join-Path $RepoRoot "dist\DSTS_RU_Update_v$Version.zip"),
+    (Join-Path $RepoRoot "dist\DSTS_RU_Manual_v$Version.zip")
 )
 
 if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {

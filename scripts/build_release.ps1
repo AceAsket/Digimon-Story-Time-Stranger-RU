@@ -128,12 +128,14 @@ if (-not $SkipPayloadPack) {
     }
 }
 
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot "installer\build_installer.ps1") -Version $Version
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot "installer\build_installer.ps1") -Version $Version -SkipInstallerZip
 if ($LASTEXITCODE -ne 0) {
     throw "Installer build failed."
 }
 
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "update_checksums.ps1")
+& (Join-Path $RepoRoot "installer\build_manual_package.ps1") -Replace
+
+powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "update_checksums.ps1") -ReleaseVersion $Version
 if ($LASTEXITCODE -ne 0) {
     throw "Checksum update failed."
 }

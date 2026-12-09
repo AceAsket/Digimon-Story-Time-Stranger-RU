@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim()
+    [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim(),
+    [switch]$SkipInstallerZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,10 +17,10 @@ $PayloadArchive = Join-Path $Dist "$PayloadPackageName.zip"
 
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_gui_installer.ps1")
 
-if (Test-Path -LiteralPath $Stage) {
+if (-not $SkipInstallerZip -and (Test-Path -LiteralPath $Stage)) {
     Remove-Item -LiteralPath $Stage -Recurse -Force
 }
-if (Test-Path -LiteralPath $Archive) {
+if (-not $SkipInstallerZip -and (Test-Path -LiteralPath $Archive)) {
     Remove-Item -LiteralPath $Archive -Force
 }
 if (Test-Path -LiteralPath $Standalone) {
@@ -34,27 +35,30 @@ if (Test-Path -LiteralPath $PayloadArchive) {
 
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_gui_installer.ps1") -Output $Standalone -EmbedPayload
 
-New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+if (-not $SkipInstallerZip) {
+    New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-$items = @(
-    "README.md",
-    "DSTS-RU-Installer.exe",
-    "install.cmd",
-    "restore-backup.cmd",
-    "Install-DSTS-RU.ps1",
-    "payload"
-)
+    $items = @(
+        "README.md",
+        "DSTS-RU-Installer.exe",
+        "install.cmd",
+        "restore-backup.cmd",
+        "Install-DSTS-RU.ps1",
+        "payload"
+    )
 
-foreach ($item in $items) {
-    $source = Join-Path $PSScriptRoot $item
-    $destination = Join-Path $Stage $item
-    Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force
+    foreach ($item in $items) {
+        $source = Join-Path $PSScriptRoot $item
+        $destination = Join-Path $Stage $item
+        Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force
+    }
+
+    Copy-Item -LiteralPath (Join-Path $Root "VERSION") -Destination (Join-Path $Stage "VERSION") -Force
+
+    Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Archive -CompressionLevel Optimal
+    Remove-Item -LiteralPath $Stage -Recurse -Force
+    Write-Host "Built $Archive"
 }
-
-Copy-Item -LiteralPath (Join-Path $Root "VERSION") -Destination (Join-Path $Stage "VERSION") -Force
-
-Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Archive -CompressionLevel Optimal
-Remove-Item -LiteralPath $Stage -Recurse -Force
 
 New-Item -ItemType Directory -Force -Path (Join-Path $PayloadStage "payload") | Out-Null
 Copy-Item -Path (Join-Path $PSScriptRoot "payload\*") -Destination (Join-Path $PayloadStage "payload") -Recurse -Force
@@ -62,6 +66,5 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Destination (Join
 Compress-Archive -Path (Join-Path $PayloadStage "*") -DestinationPath $PayloadArchive -CompressionLevel Optimal
 Remove-Item -LiteralPath $PayloadStage -Recurse -Force
 
-Write-Host "Built $Archive"
 Write-Host "Built $Standalone"
 Write-Host "Built $PayloadArchive"
