@@ -1,5 +1,6 @@
 param(
-    [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim()
+    [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim(),
+    [string]$Standalone = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,8 +22,7 @@ $GameDataPayloadFiles = @(
     "addcont_12_text01.dx11.mvgl",
     "addcont_17_text01.dx11.mvgl"
 )
-$RootPayloadFiles = @("dinput8.dll")
-$PayloadFiles = $GameDataPayloadFiles + $RootPayloadFiles
+$PayloadFiles = $GameDataPayloadFiles
 $NativeMarker = "_dsts_ru_input_fix.txt"
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -70,7 +70,7 @@ function Invoke-Core([object]$Core, [string]$Method, [object[]]$Arguments) {
     return $Info.Invoke($Core, [object[]]$NativeArguments)
 }
 
-function New-FakeGame([string]$Name, [string]$InstalledVersion = "") {
+function New-FakeGame([string]$Name, [string]$InstalledVersion = "", [switch]$BaseOnly) {
     $Root = Join-Path $TempRoot $Name
     $Data = Join-Path $Root "gamedata"
     New-Item -ItemType Directory -Force -Path $Data | Out-Null
@@ -80,9 +80,10 @@ function New-FakeGame([string]$Name, [string]$InstalledVersion = "") {
         [Text.UTF8Encoding]::new($false)
     )
     foreach ($File in $GameDataPayloadFiles) {
+        if ($BaseOnly -and $File.StartsWith("addcont_")) { continue }
         [IO.File]::WriteAllText(
             (Join-Path $Data $File),
-            "ORIGINAL::$Name::$File",
+            "ORIGINAL::${Name}::$File",
             [Text.UTF8Encoding]::new($false)
         )
     }
@@ -102,16 +103,8 @@ function Assert-PayloadInstalled([string]$GameRoot) {
         $Actual = (Get-FileHash -LiteralPath (Join-Path $GameRoot "gamedata\$File") -Algorithm SHA256).Hash
         Assert-True ($Expected -eq $Actual) "payload hash mismatch for $File"
     }
-    foreach ($File in $RootPayloadFiles) {
-        $Expected = (Get-FileHash -LiteralPath (Join-Path $PayloadDir $File) -Algorithm SHA256).Hash
-        $Actual = (Get-FileHash -LiteralPath (Join-Path $GameRoot $File) -Algorithm SHA256).Hash
-        Assert-True ($Expected -eq $Actual) "root payload hash mismatch for $File"
-    }
-    $MarkerPath = Join-Path $GameRoot $NativeMarker
-    Assert-True (Test-Path -LiteralPath $MarkerPath) "native input marker must exist"
-    $Marker = Get-Content -LiteralPath $MarkerPath -Raw -Encoding UTF8
-    $ExpectedNativeHash = (Get-FileHash -LiteralPath (Join-Path $PayloadDir "dinput8.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-True ($Marker -match [regex]::Escape("sha256=$ExpectedNativeHash")) "native input marker hash mismatch"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot "dinput8.dll"))) "unexpected DLL"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot $NativeMarker))) "unexpected input marker"
     $Marker = (Get-Content -LiteralPath (Join-Path $GameRoot "_dsts_ru_translation_version.txt") -Raw).Trim()
     Assert-True ($Marker -eq $Version) "installed version marker must be $Version, got $Marker"
 }
@@ -119,14 +112,11 @@ function Assert-PayloadInstalled([string]$GameRoot) {
 function Assert-OriginalRestored([string]$GameRoot, [string]$Name) {
     foreach ($File in $GameDataPayloadFiles) {
         $Actual = [IO.File]::ReadAllText((Join-Path $GameRoot "gamedata\$File"), [Text.Encoding]::UTF8)
-        Assert-True ($Actual -eq "ORIGINAL::$Name::$File") "restore mismatch for $File"
+        Assert-True ($Actual -eq "ORIGINAL::${Name}::$File") "restore mismatch for $File"
     }
-    foreach ($File in $RootPayloadFiles) {
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot $File))) `
-            "restore must delete added root payload $File"
-    }
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot "dinput8.dll"))) "restore must ignore DLLs"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot $NativeMarker))) `
-        "restore must delete native input marker"
+        "restore must not create a native input marker"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $GameRoot "_dsts_ru_translation_version.txt"))) `
         "restore must clear installed version marker"
 }
@@ -135,8 +125,12 @@ New-Item -ItemType Directory -Force -Path $TempRoot | Out-Null
 try {
     & $BuildScript -Output $ExternalExe
     if ($LASTEXITCODE -ne 0) { throw "External installer build failed." }
-    & $BuildScript -Output $EmbeddedExe -EmbedPayload
-    if ($LASTEXITCODE -ne 0) { throw "Embedded installer build failed." }
+    if ($Standalone) {
+        $EmbeddedExe = (Resolve-Path -LiteralPath $Standalone).Path
+    } else {
+        & $BuildScript -Output $EmbeddedExe -EmbedPayload
+        if ($LASTEXITCODE -ne 0) { throw "Embedded installer build failed." }
+    }
 
     # Load from bytes so the temporary EXE files are not locked until process exit.
     $ExternalAssembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($ExternalExe))
@@ -150,22 +144,12 @@ try {
     $EmbeddedVersion = $Metadata.GetProperty("Version", $MetadataFlags).GetValue($null, $null)
     Assert-True ($EmbeddedVersion -eq $Version) "embedded installer version must be $Version"
 
-    $UpdateChecker = Get-InternalType $EmbeddedAssembly "DstsRuInstaller.UpdateChecker"
-    $UpdateFlags = [Reflection.BindingFlags]::Static -bor [Reflection.BindingFlags]::Public -bor [Reflection.BindingFlags]::NonPublic
-    $IsNewer = $UpdateChecker.GetMethod("IsNewerVersion", $UpdateFlags)
-    Assert-True ([bool]$IsNewer.Invoke($null, @($Version, "0.1.40"))) "packaged version must update 0.1.40"
-    Assert-True (-not [bool]$IsNewer.Invoke($null, @($Version, $Version))) "same version must not be an update"
-    $FindUpdateAsset = $UpdateChecker.GetMethod("FindUpdateAsset", $UpdateFlags)
-    $UpdateJson = '{"assets":[' +
-        '{"browser_download_url":"https://example.invalid/DSTS_RU_Installer_v' + $Version + '.exe"},' +
-        '{"browser_download_url":"https://example.invalid/DSTS_RU_Update_v' + $Version + '.zip"}' +
-        ']}'
-    $UpdateAsset = $FindUpdateAsset.Invoke($null, @($UpdateJson))
-    $AssetFlags = [Reflection.BindingFlags]::Instance -bor [Reflection.BindingFlags]::Public -bor [Reflection.BindingFlags]::NonPublic
-    Assert-True ([bool]$UpdateAsset.GetType().GetField("IsPayloadPackage", $AssetFlags).GetValue($UpdateAsset)) `
-        "DSTS_RU_Update zip must be recognized as an installable payload package"
-    Assert-True ($UpdateAsset.GetType().GetField("AssetName", $AssetFlags).GetValue($UpdateAsset) -like "DSTS_RU_Update_*.zip") `
-        "update package asset name must be preserved"
+    Assert-True ($null -eq $EmbeddedAssembly.GetType("DstsRuInstaller.UpdateChecker")) "network updater still present"
+    Assert-True ($null -eq $EmbeddedAssembly.GetType("DstsRuInstaller.InstallerCore").GetMethod("InstallFromPayloadPackage")) "remote package installer still present"
+    foreach ($File in $PayloadFiles) {
+        Assert-True ("DstsRuPayload.$File" -cin $EmbeddedResources) "missing embedded file: $File"
+    }
+    Assert-True ($EmbeddedAssembly.GetName().Version.ToString(3) -eq $Version) "Windows assembly version mismatch"
 
     $Log = [Action[string]]{ param([string]$Message) }
 
@@ -178,7 +162,11 @@ try {
     Assert-True ($Backup.Count -eq 1) "clean install must create exactly one backup"
     Assert-True (Test-Path -LiteralPath (Join-Path $Backup[0].FullName "manifest.json")) `
         "backup manifest must exist"
+    # Old backup metadata must never authorize copying arbitrary files or deleting a game EXE.
+    [IO.File]::WriteAllText((Join-Path $Backup[0].FullName "dinput8.dll"), "UNTRUSTED")
+    [IO.File]::WriteAllText((Join-Path $Backup[0].FullName "_dsts_ru_created_files.txt"), "Digimon Story Time Stranger.exe")
     Invoke-Core $ExternalCore "RestoreLatest" @($CleanRoot, $Log) | Out-Null
+    Assert-True (Test-Path -LiteralPath (Join-Path $CleanRoot "Digimon Story Time Stranger.exe")) "restore deleted the game executable"
     Assert-OriginalRestored $CleanRoot "clean"
 
     # Upgrade an older installed marker using the packaged payload.
@@ -187,6 +175,9 @@ try {
     Assert-PayloadInstalled $OldRoot
     $InstalledVersion = Invoke-Core $ExternalCore "GetInstalledVersion" @($OldRoot)
     Assert-True ($InstalledVersion -eq $Version) "old install must advance to packaged version"
+
+    Invoke-Core $ExternalCore "RestoreLatest" @($OldRoot, $Log) | Out-Null
+    Assert-True ((Invoke-Core $ExternalCore "GetInstalledVersion" @($OldRoot)) -eq "0.1.40") "old version marker must be restored"
 
     # Standalone EXE must install without any adjacent payload directory.
     $EmbeddedRoot = New-FakeGame "embedded"
@@ -200,27 +191,35 @@ try {
     Invoke-Core $EmbeddedCore "Install" @($EmbeddedRoot, $Log) | Out-Null
     Assert-PayloadInstalled $EmbeddedRoot
 
-    # A third-party dinput8 proxy must never be overwritten or partially install archives.
-    $ConflictRoot = New-FakeGame "conflict"
-    [IO.File]::WriteAllText(
-        (Join-Path $ConflictRoot "dinput8.dll"),
-        "THIRD_PARTY_PROXY",
-        [Text.UTF8Encoding]::new($false)
-    )
-    $ConflictRejected = $false
-    try {
-        Invoke-Core $ExternalCore "Install" @($ConflictRoot, $Log) | Out-Null
+    Invoke-Core $EmbeddedCore "RestoreLatest" @($EmbeddedRoot, $Log) | Out-Null
+    Assert-OriginalRestored $EmbeddedRoot "embedded"
+
+    $BaseRoot = New-FakeGame "base" -BaseOnly
+    $Proxy = Join-Path $BaseRoot "dinput8.dll"
+    [IO.File]::WriteAllText($Proxy, "THIRD_PARTY_PROXY")
+    [IO.File]::WriteAllText((Join-Path $BaseRoot $NativeMarker), "OLD_MARKER")
+    Invoke-Core $EmbeddedCore "Install" @($BaseRoot, $Log) | Out-Null
+    Assert-True ([IO.File]::ReadAllText($Proxy) -eq "THIRD_PARTY_PROXY") "install touched existing DLL"
+    Assert-True (@(Get-ChildItem (Join-Path $BaseRoot "gamedata") -File).Count -eq 2) "unexpected DLC installed"
+    foreach ($File in $GameDataPayloadFiles[0..1]) {
+        $Expected = (Get-FileHash -LiteralPath (Join-Path $PayloadDir $File)).Hash
+        $Actual = (Get-FileHash -LiteralPath (Join-Path $BaseRoot "gamedata\$File")).Hash
+        Assert-True ($Actual -eq $Expected) "base install mismatch for $File"
     }
-    catch {
-        $ConflictRejected = $true
-    }
-    Assert-True $ConflictRejected "third-party dinput8.dll conflict must be rejected"
-    Assert-True ([IO.File]::ReadAllText((Join-Path $ConflictRoot "dinput8.dll")) -eq "THIRD_PARTY_PROXY") `
-        "third-party dinput8.dll must remain untouched"
-    foreach ($File in $GameDataPayloadFiles) {
-        $Actual = [IO.File]::ReadAllText((Join-Path $ConflictRoot "gamedata\$File"), [Text.Encoding]::UTF8)
-        Assert-True ($Actual -eq "ORIGINAL::conflict::$File") "conflict must not partially install $File"
-    }
+    Invoke-Core $EmbeddedCore "RestoreLatest" @($BaseRoot, $Log) | Out-Null
+    Assert-True ([IO.File]::ReadAllText($Proxy) -eq "THIRD_PARTY_PROXY") "restore touched existing DLL"
+    Assert-True ([IO.File]::ReadAllText((Join-Path $BaseRoot $NativeMarker)) -eq "OLD_MARKER") "changed old input marker"
+
+    $TamperedRoot = New-FakeGame "tampered"
+    $BadDir = New-Item -ItemType Directory -Path (Join-Path $TempRoot "payload")
+    [IO.File]::WriteAllText((Join-Path $BadDir.FullName $GameDataPayloadFiles[0]), "BROKEN")
+    $BadCore = New-Core $ExternalAssembly $TempRoot
+    $Mismatch = $false
+    try { Invoke-Core $BadCore "Install" @($TamperedRoot, $Log) | Out-Null }
+    catch { $Mismatch = $_.Exception.GetBaseException() -is [IO.InvalidDataException] }
+    Assert-True $Mismatch "corrupt package must trigger a hash error"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $TamperedRoot "_dsts_ru_backups"))) "corrupt package created a backup"
+    Assert-OriginalRestored $TamperedRoot "tampered"
 
     # Selecting gamedata instead of the game root must fail before any write.
     $WrongRoot = New-FakeGame "wrong-root"
@@ -251,12 +250,17 @@ try {
 
     Write-Host "Installer scenario tests passed."
     Write-Host "Version: $Version"
-    Write-Host "Scenarios: clean+restore, old-version upgrade, embedded install, dinput8 conflict, wrong-root rejection"
+    Write-Host "Scenarios: clean+restore, old-version upgrade, embedded install, base without DLC, DLL preservation, tampering, restricted restore, wrong-root rejection"
     Write-Host "Embedded payload resources: $($EmbeddedResources.Count)"
 }
 finally {
     try {
-        Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction Stop
+        $Resolved = (Resolve-Path -LiteralPath $TempRoot).Path
+        $TempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\')
+        if ((Split-Path -Parent $Resolved) -ne $TempParent -or (Split-Path -Leaf $Resolved) -notmatch '^dsts_ru_installer_test_[a-f0-9]{32}$') {
+            throw "Unexpected test directory: $Resolved"
+        }
+        Remove-Item -LiteralPath $Resolved -Recurse -Force -ErrorAction Stop
     }
     catch {
         Write-Warning "Temporary installer test directory could not be removed: $TempRoot"

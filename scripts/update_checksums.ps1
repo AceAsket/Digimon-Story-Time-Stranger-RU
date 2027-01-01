@@ -50,29 +50,29 @@ if (Test-Path -LiteralPath $distRoot) {
         ForEach-Object { $files.Add($_) }
 }
 
+$releaseSuffix = "_v" + [regex]::Escape($ReleaseVersion) + "\.(zip|exe)$"
 $historical = [ordered]@{}
 if ($ReleaseVersion -and (Test-Path -LiteralPath $Output)) {
     foreach ($line in Get-Content -LiteralPath $Output) {
         if ($line -match '^([0-9a-f]{64})  (dist/.+)$') {
-            $historical[$Matches[2]] = $line
+            $name = $Matches[2]
+            if ($name -notmatch $releaseSuffix) { $historical[$name] = $line }
         }
     }
 }
-$releaseSuffix = "_v" + [regex]::Escape($ReleaseVersion) + "\.(zip|exe)$"
 
 $lines = foreach ($file in $files) {
     $relative = Get-RelativePath -Base $RepoRoot -Child $file.FullName
     if ($ReleaseVersion -and $relative.StartsWith('dist/') -and $relative -notmatch $releaseSuffix) {
-        if ($historical.Contains($relative)) {
-            $historical[$relative]
-            $historical.Remove($relative)
-        }
         continue
     }
     $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $relative"
 }
-$lines = @($lines) + @($historical.Values)
+# A historical binary may be missing locally (for example after quarantine).
+# Preserve its recorded checksum without ever opening or restoring the file.
+$lines = @($lines | Where-Object { $_ -notmatch '  dist/' }) +
+    @($historical.Values) + @($lines | Where-Object { $_ -match '  dist/' })
 
 [System.IO.File]::WriteAllText($Output, (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 Write-Host "Wrote $($lines.Count) checksums to $Output"

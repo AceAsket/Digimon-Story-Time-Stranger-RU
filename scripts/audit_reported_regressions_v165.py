@@ -1054,7 +1054,12 @@ def main() -> int:
                         f"lines={len(lines)}; longest={longest}"
                     )
 
-        files = sorted(CSV_ROOT.glob("*_text01/**/*.csv"))
+        # app_text01 is an ignored local extraction. Its actual packaged tables
+        # are checked by verify_release_payload_v114 against the guarded overlay.
+        files = sorted(
+            path for path in CSV_ROOT.glob("*_text01/**/*.csv")
+            if path.relative_to(CSV_ROOT).parts[0] != "app_text01"
+        )
         if not files:
             raise RuntimeError("no *_text01 CSV files found")
 

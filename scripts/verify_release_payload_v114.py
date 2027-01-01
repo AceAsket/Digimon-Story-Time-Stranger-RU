@@ -438,6 +438,10 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         help="verify one unpacked post-pack app_text01 CSV tree and exit",
     )
+    parser.add_argument(
+        "--translation-only", action="store_true",
+        help="verify the nine MVGL packages independently of the optional native input module",
+    )
     args = parser.parse_args(argv)
 
     if args.app_csv_root is not None:
@@ -488,7 +492,9 @@ def main(argv: list[str] | None = None) -> None:
     }
 
     native_payloads = 0
-    if not NATIVE_INPUT_PAYLOAD.exists():
+    if args.translation_only:
+        print("Verifying translation packages only. Native input module not included.")
+    elif not NATIVE_INPUT_PAYLOAD.exists():
         issues.append(
             {
                 "issue": "missing_native_input_payload",

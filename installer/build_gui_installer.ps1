@@ -43,8 +43,6 @@ $compilerArgs = @(
     "/reference:System.dll",
     "/reference:System.Core.dll",
     "/reference:System.Drawing.dll",
-    "/reference:System.IO.Compression.dll",
-    "/reference:System.IO.Compression.FileSystem.dll",
     "/reference:System.Windows.Forms.dll",
     "/win32icon:$Icon",
     "/resource:$Banner,DstsRuInstaller.banner.png",
@@ -53,19 +51,36 @@ $compilerArgs = @(
     $Source
 )
 
-if ($EmbedPayload) {
-    if (-not (Test-Path -LiteralPath $PayloadDir)) {
-        throw "Payload directory was not found: $PayloadDir"
+$Version = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid VERSION." }
+$Files = & (Join-Path $InstallerDir "translation_files.ps1")
+$Hashes = foreach ($File in $Files) {
+    $Path = Join-Path $PayloadDir $File
+    if ($EmbedPayload) {
+        $compilerArgs += "/resource:$Path,DstsRuPayload.$File"
     }
-    foreach ($payload in Get-ChildItem -LiteralPath $PayloadDir -File | Sort-Object Name) {
-        $compilerArgs += "/resource:$($payload.FullName),DstsRuPayload.$($payload.Name)"
-    }
+    $Hash = Get-FileHash -LiteralPath $Path -Algorithm SHA256
+    "$($Hash.Hash)  $File"
 }
 
-& $csc @compilerArgs
-
-if ($LASTEXITCODE -ne 0) {
-    throw "GUI installer build failed."
+$BasePath = Join-Path (Split-Path -Parent $Output) ([guid]::NewGuid().ToString("N"))
+$Manifest = "$BasePath.sha256"
+$Metadata = "$BasePath.cs"
+try {
+    [IO.File]::WriteAllLines($Manifest, [string[]]$Hashes, [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllLines($Metadata, [string[]]@(
+        'using System.Reflection;',
+        '[assembly: AssemblyTitle("Digimon Story Time Stranger RU")]',
+        '[assembly: AssemblyProduct("DSTS RU - offline translation installer")]',
+        ('[assembly: AssemblyVersion("{0}.0")]' -f $Version),
+        ('[assembly: AssemblyFileVersion("{0}.0")]' -f $Version)
+    ), [Text.Encoding]::ASCII)
+    & $csc @compilerArgs "/resource:$Manifest,DstsRuInstaller.sha256" $Metadata
+    if ($LASTEXITCODE -ne 0) { throw "GUI installer build failed." }
+} finally {
+    foreach ($Path in @($Manifest, $Metadata)) {
+        if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path }
+    }
 }
 
 $mode = if ($EmbedPayload) { "standalone" } else { "external-payload" }

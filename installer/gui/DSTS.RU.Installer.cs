@@ -4,9 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
-using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -158,10 +156,10 @@ namespace DstsRuInstaller
             Controls.Add(backupsButton);
 
             updateButton = new Button();
-            updateButton.Text = "Проверить обновления";
+            updateButton.Text = "Релизы на GitHub";
             updateButton.Location = new Point(549, 263);
             updateButton.Size = new Size(190, 34);
-            updateButton.Click += delegate { CheckForUpdates(true); };
+            updateButton.Click += delegate { OpenReleases(); };
             Controls.Add(updateButton);
 
             logTextBox = new TextBox();
@@ -177,9 +175,9 @@ namespace DstsRuInstaller
             Load += delegate
             {
                 Log("Версия установщика: " + InstallerMetadata.Version);
-                Log("Payload: " + core.PayloadDescription);
+                Log("Файлы перевода " + core.PayloadDescription + ".");
+                Log("Устанавливаются только архивы игры. Модуль ввода кириллицы в комплект не входит.");
                 DetectGameDir(false);
-                CheckForUpdates(false);
             };
         }
 
@@ -244,6 +242,8 @@ namespace DstsRuInstaller
             {
                 core.ValidateGameDir(dir);
                 Log("Папка подходит: " + dir);
+                string version = core.GetInstalledVersion(dir);
+                if (!string.IsNullOrEmpty(version)) Log("Установлен перевод v" + version);
                 return true;
             }
             catch (Exception ex)
@@ -315,170 +315,21 @@ namespace DstsRuInstaller
                 return;
             }
 
-            Process.Start(backups);
+            if ((File.GetAttributes(backups) & FileAttributes.ReparsePoint) == 0)
+                Process.Start(Path.GetFullPath(backups));
         }
 
-        private void CheckForUpdates(bool showNoUpdate)
+        private void OpenReleases()
         {
-            string installedVersion = GetInstalledTranslationVersion();
-            string packageVersion = InstallerMetadata.Version;
-            string comparisonVersion = packageVersion;
-            if (!string.IsNullOrEmpty(installedVersion)
-                && UpdateChecker.IsNewerVersion(installedVersion, comparisonVersion))
+            try
             {
-                comparisonVersion = installedVersion;
+                Process.Start(InstallerMetadata.ReleasesUrl);
             }
-
-            string installedLabel = string.IsNullOrEmpty(installedVersion) ? "не установлен" : installedVersion;
-            updateButton.Enabled = false;
-            Log("Проверка обновлений... Установлено: " + installedLabel + "; пакет установщика: " + packageVersion);
-
-            Task.Factory.StartNew(delegate
+            catch (Exception ex)
             {
-                return UpdateChecker.Check(comparisonVersion);
-            }).ContinueWith(delegate(Task<UpdateInfo> task)
-            {
-                BeginInvoke((Action)delegate
-                {
-                    updateButton.Enabled = true;
-                    if (task.Exception != null)
-                    {
-                        Exception ex = task.Exception.GetBaseException();
-                        Log("Не удалось проверить обновления: " + ex.Message);
-                        if (showNoUpdate)
-                        {
-                            MessageBox.Show(this, "Не удалось проверить обновления:\n" + ex.Message, "Обновления", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        }
-                        return;
-                    }
-
-                    UpdateInfo info = task.Result;
-                    if (info == null)
-                    {
-                        bool packageCanUpdateInstalled = string.IsNullOrEmpty(installedVersion)
-                            || UpdateChecker.IsNewerVersion(packageVersion, installedVersion);
-                        if (packageCanUpdateInstalled)
-                        {
-                            Log("Версия " + packageVersion + " уже доступна в этом установщике; скачивание не требуется.");
-                            if (showNoUpdate)
-                            {
-                                MessageBox.Show(
-                                    this,
-                                    "В этом установщике уже есть версия перевода " + packageVersion
-                                        + ".\nУстановленная версия: " + installedLabel
-                                        + ".\n\nДополнительное скачивание не требуется. Нажмите «Установить перевод».",
-                                    "Обновление уже в установщике",
-                                    MessageBoxButtons.OK,
-                                    MessageBoxIcon.Information);
-                            }
-                        }
-                        else
-                        {
-                            Log("Установлена актуальная версия перевода.");
-                            if (showNoUpdate)
-                            {
-                                MessageBox.Show(this, "Установлена актуальная версия перевода.", "Обновления", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            }
-                        }
-                        return;
-                    }
-
-                    Log("Доступна новая версия: " + info.Version);
-                    string action = info.IsPayloadPackage
-                        ? "Скачать и установить свежий пакет перевода?"
-                        : "Скачать и запустить новый установщик?";
-                    DialogResult result = MessageBox.Show(
-                        this,
-                        "Доступна новая версия перевода: " + info.Version
-                            + "\nУстановленная версия: " + installedLabel
-                            + "\nВерсия пакета в этом установщике: " + packageVersion
-                            + "\n\n" + action,
-                        "Доступно обновление",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Information);
-                    if (result == DialogResult.Yes)
-                    {
-                        DownloadAndLaunchUpdate(info);
-                    }
-                });
-            });
-        }
-
-        private string GetInstalledTranslationVersion()
-        {
-            string dir = pathTextBox.Text.Trim();
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-            {
-                string installedVersion = core.GetInstalledVersion(dir);
-                if (!string.IsNullOrEmpty(installedVersion))
-                {
-                    return installedVersion;
-                }
+                Log("Не удалось открыть браузер. " + ex.Message);
+                Log(InstallerMetadata.ReleasesUrl);
             }
-
-            return null;
-        }
-
-        private void DownloadAndLaunchUpdate(UpdateInfo info)
-        {
-            if (string.IsNullOrEmpty(info.DownloadUrl))
-            {
-                Process.Start(info.ReleaseUrl);
-                return;
-            }
-
-            string dir = pathTextBox.Text.Trim();
-            if (info.IsPayloadPackage && (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)))
-            {
-                MessageBox.Show(this, "Для установки обновления выберите папку игры.", "Нужна папка игры", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            SetBusy(true);
-            Log("Скачивание обновления: " + info.AssetName);
-            Task.Factory.StartNew(delegate
-            {
-                string downloaded = UpdateChecker.DownloadAsset(info, LogFromWorker);
-                if (info.IsPayloadPackage)
-                {
-                    core.InstallFromPayloadPackage(dir, downloaded, LogFromWorker);
-                }
-                return downloaded;
-            }).ContinueWith(delegate(Task<string> task)
-            {
-                BeginInvoke((Action)delegate
-                {
-                    SetBusy(false);
-                    if (task.Exception != null)
-                    {
-                        Exception ex = task.Exception.GetBaseException();
-                        Log("Не удалось скачать обновление: " + ex.Message);
-                        MessageBox.Show(this, "Не удалось скачать обновление:\n" + ex.Message, "Обновления", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-
-                    string downloaded = task.Result;
-                    if (info.IsPayloadPackage)
-                    {
-                        Log("Обновление установлено из пакета: " + downloaded);
-                        MessageBox.Show(
-                            this,
-                            "Свежая версия перевода установлена. Оригинальные файлы сохранены в бэкап."
-                                + Environment.NewLine + Environment.NewLine
-                                + InstallerMetadata.DialogueHistoryNotice,
-                            "Обновления",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
-                    }
-                    else
-                    {
-                        Log("Обновление скачано: " + downloaded);
-                        MessageBox.Show(this, "Новый установщик скачан и сейчас будет запущен.", "Обновления", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        Process.Start(downloaded);
-                        Close();
-                    }
-                });
-            });
         }
 
         private void SetBusy(bool busy)
@@ -506,9 +357,7 @@ namespace DstsRuInstaller
 
     internal static class InstallerMetadata
     {
-        public const string RepositoryOwner = "AceAsket";
-        public const string RepositoryName = "Digimon-Story-Time-Stranger-RU";
-        public const string LatestReleaseApiUrl = "https://api.github.com/repos/AceAsket/Digimon-Story-Time-Stranger-RU/releases/latest";
+        public const string ReleasesUrl = "https://github.com/AceAsket/Digimon-Story-Time-Stranger-RU/releases";
         public const string DialogueHistoryNotice = "Важно: «История диалогов» хранит в сохранении текст уже показанных реплик. Установка или обновление перевода не меняет старые записи; новые и повторно показанные реплики отображаются в актуальной редакции.";
 
         public static string Version
@@ -532,215 +381,6 @@ namespace DstsRuInstaller
         }
     }
 
-    internal sealed class UpdateInfo
-    {
-        public readonly string Version;
-        public readonly string ReleaseUrl;
-        public readonly string DownloadUrl;
-        public readonly string AssetName;
-        public readonly bool IsPayloadPackage;
-
-        public UpdateInfo(string version, string releaseUrl, string downloadUrl, string assetName, bool isPayloadPackage)
-        {
-            Version = version;
-            ReleaseUrl = releaseUrl;
-            DownloadUrl = downloadUrl;
-            AssetName = assetName;
-            IsPayloadPackage = isPayloadPackage;
-        }
-    }
-
-    internal sealed class UpdateAsset
-    {
-        public readonly string DownloadUrl;
-        public readonly string AssetName;
-        public readonly bool IsPayloadPackage;
-
-        public UpdateAsset(string downloadUrl, string assetName, bool isPayloadPackage)
-        {
-            DownloadUrl = downloadUrl;
-            AssetName = assetName;
-            IsPayloadPackage = isPayloadPackage;
-        }
-    }
-
-    internal static class UpdateChecker
-    {
-        public static UpdateInfo Check(string currentVersion)
-        {
-            string json = ReadUrl(InstallerMetadata.LatestReleaseApiUrl);
-            string tag = JsonString(json, "tag_name");
-            string releaseUrl = JsonString(json, "html_url");
-            if (string.IsNullOrEmpty(tag) || !IsNewerVersion(tag, currentVersion))
-            {
-                return null;
-            }
-
-            UpdateAsset asset = FindUpdateAsset(json);
-            if (asset == null)
-            {
-                return new UpdateInfo(NormalizeVersionText(tag), releaseUrl, null, "страница релиза", false);
-            }
-            return new UpdateInfo(NormalizeVersionText(tag), releaseUrl, asset.DownloadUrl, asset.AssetName, asset.IsPayloadPackage);
-        }
-
-        public static string DownloadAsset(UpdateInfo info, Action<string> log)
-        {
-            string fileName = FileNameFromUrl(info.DownloadUrl);
-            if (string.IsNullOrEmpty(fileName))
-            {
-                fileName = info.IsPayloadPackage
-                    ? "DSTS_RU_Update_" + info.Version + ".zip"
-                    : "DSTS_RU_Installer_" + info.Version + ".exe";
-            }
-
-            string target = Path.Combine(Path.GetTempPath(), fileName);
-            if (File.Exists(target))
-            {
-                File.Delete(target);
-            }
-
-            using (WebClient client = CreateWebClient())
-            {
-                Log(log, "Загрузка: " + info.DownloadUrl);
-                client.DownloadFile(info.DownloadUrl, target);
-            }
-
-            return target;
-        }
-
-        private static string ReadUrl(string url)
-        {
-            ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072;
-            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent = "DSTS-RU-Installer/" + InstallerMetadata.Version;
-            request.Accept = "application/vnd.github+json";
-            request.Timeout = 10000;
-            request.ReadWriteTimeout = 10000;
-
-            try
-            {
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (Stream stream = response.GetResponseStream())
-                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
-                {
-                    return reader.ReadToEnd();
-                }
-            }
-            catch (WebException ex)
-            {
-                HttpWebResponse response = ex.Response as HttpWebResponse;
-                if (response != null && response.StatusCode == HttpStatusCode.NotFound)
-                {
-                    return "{}";
-                }
-                throw;
-            }
-        }
-
-        private static WebClient CreateWebClient()
-        {
-            ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072;
-            WebClient client = new WebClient();
-            client.Headers[HttpRequestHeader.UserAgent] = "DSTS-RU-Installer/" + InstallerMetadata.Version;
-            client.Headers[HttpRequestHeader.Accept] = "application/octet-stream";
-            return client;
-        }
-
-        private static UpdateAsset FindUpdateAsset(string json)
-        {
-            MatchCollection matches = Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
-            UpdateAsset installerFallback = null;
-            UpdateAsset exeFallback = null;
-            foreach (Match match in matches)
-            {
-                string url = JsonUnescape(match.Groups[1].Value);
-                string file = FileNameFromUrl(url);
-                if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-                    && (file.IndexOf("Payload", StringComparison.OrdinalIgnoreCase) >= 0
-                        || file.IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0))
-                {
-                    return new UpdateAsset(url, file, true);
-                }
-
-                if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (file.IndexOf("DSTS_RU_Installer", StringComparison.OrdinalIgnoreCase) >= 0
-                        || file.IndexOf("DSTS-RU-Installer", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        installerFallback = new UpdateAsset(url, file, false);
-                    }
-                    exeFallback = exeFallback ?? new UpdateAsset(url, file, false);
-                }
-            }
-            return installerFallback ?? exeFallback;
-        }
-
-        public static bool IsNewerVersion(string remote, string current)
-        {
-            Version remoteVersion;
-            Version currentVersion;
-            if (!Version.TryParse(NormalizeVersionText(remote), out remoteVersion)
-                || !Version.TryParse(NormalizeVersionText(current), out currentVersion))
-            {
-                return false;
-            }
-            return remoteVersion.CompareTo(currentVersion) > 0;
-        }
-
-        private static string NormalizeVersionText(string value)
-        {
-            if (string.IsNullOrEmpty(value))
-            {
-                return "";
-            }
-
-            Match match = Regex.Match(value, "\\d+(?:\\.\\d+){0,3}");
-            return match.Success ? match.Value : value.Trim().TrimStart('v', 'V');
-        }
-
-        private static string JsonString(string json, string name)
-        {
-            Match match = Regex.Match(json, "\"" + Regex.Escape(name) + "\"\\s*:\\s*\"([^\"]*)\"", RegexOptions.IgnoreCase);
-            return match.Success ? JsonUnescape(match.Groups[1].Value) : null;
-        }
-
-        private static string JsonUnescape(string value)
-        {
-            if (value == null)
-            {
-                return null;
-            }
-
-            string result = value.Replace("\\/", "/").Replace("\\\"", "\"").Replace("\\\\", "\\");
-            return Regex.Replace(result, "\\\\u([0-9a-fA-F]{4})", delegate(Match match)
-            {
-                int code = Convert.ToInt32(match.Groups[1].Value, 16);
-                return ((char)code).ToString();
-            });
-        }
-
-        private static string FileNameFromUrl(string url)
-        {
-            try
-            {
-                return Path.GetFileName(new Uri(url).LocalPath);
-            }
-            catch
-            {
-                return "";
-            }
-        }
-
-        private static void Log(Action<string> log, string message)
-        {
-            if (log != null)
-            {
-                log(message);
-            }
-        }
-    }
-
     internal sealed class InstallerCore
     {
         private static readonly string[] RequiredGameDataPayloadFiles = new[]
@@ -749,19 +389,11 @@ namespace DstsRuInstaller
             "patch_text01.dx11.mvgl"
         };
 
-        private static readonly string[] RequiredRootPayloadFiles = new[]
-        {
-            "dinput8.dll"
-        };
-
         private static readonly string[] GameExecutableNames = new[]
         {
             "Digimon Story Time Stranger.exe",
             "Digimon Story Time Stranger Demo.exe"
         };
-
-        private static readonly string[] RequiredPayloadFiles =
-            RequiredGameDataPayloadFiles.Concat(RequiredRootPayloadFiles).ToArray();
 
         private static readonly string[] OptionalPayloadFiles = new[]
         {
@@ -778,8 +410,6 @@ namespace DstsRuInstaller
             RequiredGameDataPayloadFiles.Concat(OptionalPayloadFiles).ToArray();
         private const string PayloadResourcePrefix = "DstsRuPayload.";
         private const string InstalledVersionFileName = "_dsts_ru_translation_version.txt";
-        private const string NativeInputMarkerFileName = "_dsts_ru_input_fix.txt";
-        private const string CreatedFilesListName = "_dsts_ru_created_files.txt";
 
         public readonly string BaseDir;
         public readonly string PayloadDir;
@@ -808,9 +438,9 @@ namespace DstsRuInstaller
             {
                 if (HasEmbeddedPayload)
                 {
-                    return "встроен в установщик";
+                    return "встроены в установщик";
                 }
-                return PayloadDir;
+                return "находятся в " + PayloadDir;
             }
         }
 
@@ -872,504 +502,152 @@ namespace DstsRuInstaller
 
         public void Install(string root, Action<string> log)
         {
-            InstallWithPayload(root, log, null);
-        }
-
-        public void InstallFromPayloadPackage(string root, string packagePath, Action<string> log)
-        {
-            if (string.IsNullOrEmpty(packagePath) || !File.Exists(packagePath))
-            {
-                throw new InvalidOperationException("Пакет обновления не найден: " + packagePath);
-            }
-
-            string tempDir = Path.Combine(Path.GetTempPath(), "dsts_ru_payload_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                Log(log, "Распаковка пакета обновления...");
-                ZipFile.ExtractToDirectory(packagePath, tempDir);
-                string payloadDir = FindPayloadDir(tempDir);
-                Log(log, "Payload обновления: " + payloadDir);
-                InstallWithPayload(root, log, payloadDir);
-            }
-            finally
-            {
-                try
-                {
-                    if (Directory.Exists(tempDir))
-                    {
-                        Directory.Delete(tempDir, true);
-                    }
-                }
-                catch
-                {
-                }
-            }
-        }
-
-        private void InstallWithPayload(string root, Action<string> log, string payloadOverrideDir)
-        {
             string fullRoot = Path.GetFullPath(root);
-            EnsurePayloadExists(payloadOverrideDir);
             ValidateGameDir(fullRoot);
-            ValidateNativeInputPayload(fullRoot, payloadOverrideDir);
-
-            string backupDir = Path.Combine(fullRoot, "_dsts_ru_backups", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            Dictionary<string, byte[]> packages = ReadVerifiedPackages();
+            string backupRoot = Path.Combine(fullRoot, "_dsts_ru_backups");
+            RejectLink(backupRoot);
+            string backupDir = Path.Combine(backupRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff"));
+            if (Directory.Exists(backupDir))
+                throw new IOException("Такая резервная копия уже существует.");
             Directory.CreateDirectory(backupDir);
 
+            // Finish all backups before replacing any game files.
             List<ManifestEntry> entries = new List<ManifestEntry>();
-            List<string> createdFiles = new List<string>();
             foreach (string file in GameDataPayloadFiles)
             {
-                bool optional = OptionalPayloadFiles.Contains(file);
-                if (optional && !HasPayloadFile(file, payloadOverrideDir))
-                {
-                    continue;
-                }
-
-                string target = FindTargetFile(fullRoot, file, optional);
-                if (target == null)
-                {
-                    Log(log, "Опциональный файл не найден в игре, пропуск: " + file);
-                    continue;
-                }
-                string relative = GetRelativePath(fullRoot, target);
+                string target = FindTargetFile(fullRoot, file, OptionalPayloadFiles.Contains(file));
+                if (target == null) continue;
+                string relative = Path.Combine("gamedata", file);
                 string backupFile = Path.Combine(backupDir, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(backupFile));
-
                 Log(log, "Бэкап: " + relative);
-                File.Copy(target, backupFile, true);
-
-                Log(log, "Установка: " + relative);
-                CopyPayloadFile(file, target, payloadOverrideDir);
-
+                File.Copy(target, backupFile);
                 entries.Add(new ManifestEntry(relative, backupFile));
             }
 
-            string installedVersion = ResolvePayloadVersion(payloadOverrideDir);
-            foreach (string file in RequiredRootPayloadFiles)
+            string marker = Path.Combine(fullRoot, InstalledVersionFileName);
+            RejectLink(marker);
+            if (File.Exists(marker))
             {
-                string target = Path.Combine(fullRoot, file);
-                BackupOrRecordCreated(fullRoot, backupDir, target, entries, createdFiles, log);
-                Log(log, "Установка: " + file);
-                CopyPayloadFile(file, target, payloadOverrideDir);
-            }
-
-            string nativeMarker = Path.Combine(fullRoot, NativeInputMarkerFileName);
-            BackupOrRecordCreated(fullRoot, backupDir, nativeMarker, entries, createdFiles, log);
-            string nativeHash = ComputePayloadHash(RequiredRootPayloadFiles[0], payloadOverrideDir);
-            File.WriteAllText(
-                nativeMarker,
-                "version=" + installedVersion + Environment.NewLine
-                    + "sha256=" + nativeHash + Environment.NewLine,
-                new UTF8Encoding(false));
-
-            if (createdFiles.Count > 0)
-            {
-                File.WriteAllLines(
-                    Path.Combine(backupDir, CreatedFilesListName),
-                    createdFiles,
-                    new UTF8Encoding(false));
+                string savedMarker = Path.Combine(backupDir, InstalledVersionFileName);
+                File.Copy(marker, savedMarker);
+                entries.Add(new ManifestEntry(InstalledVersionFileName, savedMarker));
             }
             File.WriteAllText(
                 Path.Combine(backupDir, "manifest.json"),
-                BuildManifest(fullRoot, entries, createdFiles),
+                BuildManifest(fullRoot, entries, File.Exists(marker)
+                    ? new List<string>() : new List<string> { InstalledVersionFileName }),
                 new UTF8Encoding(false));
-            WriteInstalledVersion(fullRoot, installedVersion);
-            Log(log, "Версия перевода: " + installedVersion);
-            Log(log, "Исправление ввода кириллического имени установлено.");
-            Log(log, InstallerMetadata.DialogueHistoryNotice);
+
+            foreach (ManifestEntry entry in entries)
+            {
+                if (entry.RelativePath == InstalledVersionFileName) continue;
+                Log(log, "Установка: " + entry.RelativePath);
+                File.WriteAllBytes(Path.Combine(fullRoot, entry.RelativePath), packages[Path.GetFileName(entry.RelativePath)]);
+            }
+            File.WriteAllText(marker, InstallerMetadata.Version + Environment.NewLine, new UTF8Encoding(false));
+            Log(log, "Версия перевода: " + InstallerMetadata.Version);
             Log(log, "Готово. Бэкап сохранён: " + backupDir);
         }
 
         public void RestoreLatest(string root, Action<string> log)
         {
             string fullRoot = Path.GetFullPath(root);
+            ValidateGameDir(fullRoot);
             string backupRoot = Path.Combine(fullRoot, "_dsts_ru_backups");
+            RejectLink(backupRoot);
             if (!Directory.Exists(backupRoot))
-            {
                 throw new InvalidOperationException("Папка бэкапов не найдена: " + backupRoot);
-            }
 
             DirectoryInfo latest = new DirectoryInfo(backupRoot)
                 .GetDirectories()
-                .OrderByDescending(d => d.Name)
+                .Where(d => (d.Attributes & FileAttributes.ReparsePoint) == 0
+                    && Regex.IsMatch(d.Name, @"^\d{8}-\d{6}(-\d{7})?$")
+                    && File.Exists(Path.Combine(d.FullName, "manifest.json")))
+                .OrderByDescending(d => d.Name, StringComparer.Ordinal)
                 .FirstOrDefault();
 
             if (latest == null)
-            {
                 throw new InvalidOperationException("Бэкапы не найдены в " + backupRoot);
-            }
 
-            string createdListPath = Path.Combine(latest.FullName, CreatedFilesListName);
-            List<string> createdFiles = File.Exists(createdListPath)
-                ? File.ReadAllLines(createdListPath, Encoding.UTF8)
-                    .Where(line => !string.IsNullOrWhiteSpace(line))
-                    .ToList()
-                : new List<string>();
-
-            foreach (FileInfo file in EnumerateFilesSafe(latest.FullName, "*"))
+            // Never copy executables or follow paths/deletion lists from old backups.
+            var entries = new List<ManifestEntry>();
+            foreach (string file in GameDataPayloadFiles)
             {
-                if (string.Equals(file.Name, "manifest.json", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(file.Name, CreatedFilesListName, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                string relative = GetRelativePath(latest.FullName, file.FullName);
-                string target = Path.Combine(fullRoot, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(target));
-                Log(log, "Восстановление: " + relative);
-                File.Copy(file.FullName, target, true);
+                bool optional = OptionalPayloadFiles.Contains(file);
+                string source = FindTargetFile(latest.FullName, file, optional);
+                if (source == null || FindTargetFile(fullRoot, file, optional) == null) continue;
+                entries.Add(new ManifestEntry(Path.Combine("gamedata", file), source));
             }
 
-            foreach (string relative in createdFiles)
+            string marker = Path.Combine(fullRoot, InstalledVersionFileName);
+            string savedMarker = Path.Combine(latest.FullName, InstalledVersionFileName);
+            RejectLink(marker);
+            RejectLink(savedMarker);
+            foreach (ManifestEntry entry in entries)
             {
-                string target = SafePathBelowRoot(fullRoot, relative);
-                if (File.Exists(target))
-                {
-                    Log(log, "Удаление добавленного файла: " + relative);
-                    File.Delete(target);
-                }
+                Log(log, "Восстановление: " + entry.RelativePath);
+                File.Copy(entry.BackupPath, Path.Combine(fullRoot, entry.RelativePath), true);
             }
-
-            ClearInstalledVersion(fullRoot);
-            Log(log, "Восстановлен бэкап: " + latest.FullName);
+            if (File.Exists(savedMarker)) File.Copy(savedMarker, marker, true);
+            else if (File.Exists(marker)) File.Delete(marker);
+            Log(log, "Восстановлен бэкап перевода: " + latest.FullName);
         }
 
-        private void ValidateNativeInputPayload(string root, string payloadOverrideDir)
+        private Dictionary<string, byte[]> ReadVerifiedPackages()
         {
-            string target = Path.Combine(root, RequiredRootPayloadFiles[0]);
-            if (!File.Exists(target))
+            Assembly assembly = Assembly.GetExecutingAssembly();
+            var packages = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            using (var manifest = new StreamReader(assembly.GetManifestResourceStream("DstsRuInstaller.sha256")))
+            using (var sha256 = SHA256.Create())
             {
-                return;
-            }
-
-            string targetHash = ComputeFileHash(target);
-            string payloadHash = ComputePayloadHash(RequiredRootPayloadFiles[0], payloadOverrideDir);
-            if (string.Equals(targetHash, payloadHash, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            string marker = Path.Combine(root, NativeInputMarkerFileName);
-            string recordedHash = null;
-            if (File.Exists(marker))
-            {
-                foreach (string line in File.ReadAllLines(marker, Encoding.UTF8))
+                foreach (string file in GameDataPayloadFiles)
                 {
-                    if (line.StartsWith("sha256=", StringComparison.OrdinalIgnoreCase))
+                    byte[] data;
+                    if (HasEmbeddedPayload)
                     {
-                        recordedHash = line.Substring("sha256=".Length).Trim();
-                        break;
-                    }
-                }
-            }
-
-            if (!string.IsNullOrEmpty(recordedHash)
-                && string.Equals(targetHash, recordedHash, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            throw new InvalidOperationException(
-                "В папке игры уже есть сторонний dinput8.dll. Установщик не будет его перезаписывать. "
-                + "Удалите конфликтующий мод вручную или восстановите его штатным способом, затем повторите установку.");
-        }
-
-        private static void BackupOrRecordCreated(
-            string root,
-            string backupDir,
-            string target,
-            List<ManifestEntry> entries,
-            List<string> createdFiles,
-            Action<string> log)
-        {
-            string relative = GetRelativePath(root, target);
-            if (!File.Exists(target))
-            {
-                createdFiles.Add(relative);
-                return;
-            }
-
-            string backupFile = Path.Combine(backupDir, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(backupFile));
-            Log(log, "Бэкап: " + relative);
-            File.Copy(target, backupFile, true);
-            entries.Add(new ManifestEntry(relative, backupFile));
-        }
-
-        private string ComputePayloadHash(string file, string payloadOverrideDir)
-        {
-            if (!string.IsNullOrEmpty(payloadOverrideDir))
-            {
-                return ComputeFileHash(Path.Combine(payloadOverrideDir, file));
-            }
-
-            if (HasEmbeddedPayload)
-            {
-                string resourceName = PayloadResourcePrefix + file;
-                using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
-                {
-                    if (input == null)
-                    {
-                        throw new InvalidOperationException("Во встроенном payload не найден файл: " + file);
-                    }
-                    return ComputeStreamHash(input);
-                }
-            }
-
-            return ComputeFileHash(Path.Combine(PayloadDir, file));
-        }
-
-        private static string ComputeFileHash(string path)
-        {
-            using (FileStream input = File.OpenRead(path))
-            {
-                return ComputeStreamHash(input);
-            }
-        }
-
-        private static string ComputeStreamHash(Stream input)
-        {
-            using (SHA256 sha256 = SHA256.Create())
-            {
-                return BitConverter.ToString(sha256.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
-            }
-        }
-
-        private static string SafePathBelowRoot(string root, string relative)
-        {
-            string fullRoot = Path.GetFullPath(root)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            string candidate = Path.GetFullPath(Path.Combine(fullRoot, relative));
-            if (!candidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException("Небезопасный путь в списке восстановления: " + relative);
-            }
-            return candidate;
-        }
-
-        private void EnsurePayloadExists(string payloadOverrideDir = null)
-        {
-            if (!string.IsNullOrEmpty(payloadOverrideDir))
-            {
-                if (!Directory.Exists(payloadOverrideDir))
-                {
-                    throw new InvalidOperationException("Папка payload не найдена: " + payloadOverrideDir);
-                }
-                foreach (string file in RequiredPayloadFiles)
-                {
-                    string payloadFile = Path.Combine(payloadOverrideDir, file);
-                    if (!File.Exists(payloadFile))
-                    {
-                        throw new InvalidOperationException("В payload обновления не найден файл: " + payloadFile);
-                    }
-                }
-                return;
-            }
-
-            if (HasEmbeddedPayload)
-            {
-                foreach (string file in RequiredPayloadFiles)
-                {
-                    if (!embeddedPayloadFiles.Contains(file))
-                    {
-                        throw new InvalidOperationException("Во встроенном payload не найден файл: " + file);
-                    }
-                }
-                return;
-            }
-
-            if (!Directory.Exists(PayloadDir))
-            {
-                throw new InvalidOperationException("Не найдена папка payload рядом с установщиком: " + PayloadDir);
-            }
-
-            foreach (string file in RequiredPayloadFiles)
-            {
-                string payloadFile = Path.Combine(PayloadDir, file);
-                if (!File.Exists(payloadFile))
-                {
-                    throw new InvalidOperationException("Не найден файл payload: " + payloadFile);
-                }
-            }
-        }
-
-        private bool HasPayloadFile(string file, string payloadOverrideDir = null)
-        {
-            if (!string.IsNullOrEmpty(payloadOverrideDir))
-            {
-                return File.Exists(Path.Combine(payloadOverrideDir, file));
-            }
-            if (HasEmbeddedPayload)
-            {
-                return embeddedPayloadFiles.Contains(file);
-            }
-            return File.Exists(Path.Combine(PayloadDir, file));
-        }
-
-        private void CopyPayloadFile(string file, string target, string payloadOverrideDir = null)
-        {
-            if (!string.IsNullOrEmpty(payloadOverrideDir))
-            {
-                File.Copy(Path.Combine(payloadOverrideDir, file), target, true);
-                return;
-            }
-
-            if (HasEmbeddedPayload)
-            {
-                string resourceName = PayloadResourcePrefix + file;
-                using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
-                {
-                    if (input == null)
-                    {
-                        throw new InvalidOperationException("Во встроенном payload не найден файл: " + file);
-                    }
-                    using (FileStream output = File.Create(target))
-                    {
-                        input.CopyTo(output);
-                    }
-                }
-                return;
-            }
-
-            File.Copy(Path.Combine(PayloadDir, file), target, true);
-        }
-
-        private string ResolvePayloadVersion(string payloadOverrideDir)
-        {
-            if (!string.IsNullOrEmpty(payloadOverrideDir))
-            {
-                List<string> candidates = new List<string>();
-                candidates.Add(Path.Combine(payloadOverrideDir, "VERSION"));
-
-                DirectoryInfo parent = Directory.GetParent(payloadOverrideDir);
-                if (parent != null)
-                {
-                    candidates.Add(Path.Combine(parent.FullName, "VERSION"));
-                }
-
-                foreach (string candidate in candidates)
-                {
-                    if (File.Exists(candidate))
-                    {
-                        string version = File.ReadAllText(candidate, Encoding.UTF8).Trim();
-                        if (!string.IsNullOrEmpty(version))
+                        using (Stream input = assembly.GetManifestResourceStream(PayloadResourcePrefix + file))
+                        using (var buffer = new MemoryStream())
                         {
-                            return version;
+                            if (input == null) throw new InvalidDataException("Нет файла перевода " + file);
+                            input.CopyTo(buffer);
+                            data = buffer.ToArray();
                         }
                     }
-                }
-            }
-
-            return InstallerMetadata.Version;
-        }
-
-        private void WriteInstalledVersion(string root, string version)
-        {
-            string versionFile = Path.Combine(root, InstalledVersionFileName);
-            File.WriteAllText(versionFile, version + Environment.NewLine, new UTF8Encoding(false));
-        }
-
-        private void ClearInstalledVersion(string root)
-        {
-            string versionFile = Path.Combine(root, InstalledVersionFileName);
-            if (File.Exists(versionFile))
-            {
-                File.Delete(versionFile);
-            }
-        }
-
-        private string FindPayloadDir(string unpackedRoot)
-        {
-            string directPayload = Path.Combine(unpackedRoot, "payload");
-            if (Directory.Exists(directPayload) && RequiredPayloadFiles.All(file => File.Exists(Path.Combine(directPayload, file))))
-            {
-                return directPayload;
-            }
-
-            if (RequiredPayloadFiles.All(file => File.Exists(Path.Combine(unpackedRoot, file))))
-            {
-                return unpackedRoot;
-            }
-
-            foreach (DirectoryInfo dir in new DirectoryInfo(unpackedRoot).GetDirectories("*", SearchOption.AllDirectories))
-            {
-                if (RequiredPayloadFiles.All(file => File.Exists(Path.Combine(dir.FullName, file))))
-                {
-                    return dir.FullName;
-                }
-            }
-
-            throw new InvalidOperationException("В пакете обновления не найдена папка payload с файлами перевода.");
-        }
-
-        private string FindTargetFile(string root, string fileName, bool optional = false)
-        {
-            List<string> matches = EnumerateFilesSafe(root, fileName)
-                .Select(f => f.FullName)
-                .Where(path => !path.Contains("\\_dsts_ru_backups\\") && !path.Contains("\\payload\\"))
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (matches.Count == 0)
-            {
-                if (optional)
-                {
-                    return null;
-                }
-                throw new InvalidOperationException("Не найден файл " + fileName + " внутри " + root + ". Укажите корневую папку игры.");
-            }
-
-            return matches[0];
-        }
-
-        private static IEnumerable<FileInfo> EnumerateFilesSafe(string root, string pattern)
-        {
-            Stack<DirectoryInfo> pending = new Stack<DirectoryInfo>();
-            pending.Push(new DirectoryInfo(root));
-
-            while (pending.Count > 0)
-            {
-                DirectoryInfo dir = pending.Pop();
-                FileInfo[] files = new FileInfo[0];
-                DirectoryInfo[] children = new DirectoryInfo[0];
-
-                try
-                {
-                    files = dir.GetFiles(pattern);
-                }
-                catch
-                {
-                    files = new FileInfo[0];
-                }
-
-                foreach (FileInfo file in files)
-                {
-                    yield return file;
-                }
-
-                try
-                {
-                    children = dir.GetDirectories();
-                }
-                catch
-                {
-                    children = new DirectoryInfo[0];
-                }
-
-                foreach (DirectoryInfo child in children)
-                {
-                    if (string.Equals(child.Name, "_dsts_ru_backups", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(child.Name, "payload", StringComparison.OrdinalIgnoreCase))
+                    else
                     {
-                        continue;
+                        data = File.ReadAllBytes(Path.Combine(PayloadDir, file));
                     }
-                    pending.Push(child);
+                    string hash = BitConverter.ToString(sha256.ComputeHash(data)).Replace("-", "");
+                    if (!string.Equals(manifest.ReadLine(), hash + "  " + file, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Контрольная сумма файла перевода не совпала. " + file);
+                    packages.Add(file, data);
                 }
             }
+            return packages;
+        }
+
+        private static void RejectLink(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Обнаружена ссылка вместо папки или файла игры. " + path);
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
+        private static string FindTargetFile(string root, string fileName, bool optional = false)
+        {
+            string directory = Path.Combine(root, "gamedata");
+            string target = Path.Combine(directory, fileName);
+            RejectLink(directory);
+            RejectLink(target);
+            if (File.Exists(target)) return target;
+            if (optional) return null;
+            throw new InvalidOperationException("Не найден файл " + target + ". Проверьте папку игры или резервную копию.");
         }
 
         private static IEnumerable<string> FindSteamCommonDirs()
@@ -1422,17 +700,6 @@ namespace DstsRuInstaller
             {
                 result.Add(Path.GetFullPath(path));
             }
-        }
-
-        private static string GetRelativePath(string basePath, string childPath)
-        {
-            string fullBase = Path.GetFullPath(basePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            string fullChild = Path.GetFullPath(childPath);
-            if (fullChild.StartsWith(fullBase, StringComparison.OrdinalIgnoreCase))
-            {
-                return fullChild.Substring(fullBase.Length);
-            }
-            return Path.GetFileName(childPath);
         }
 
         private static string BuildManifest(

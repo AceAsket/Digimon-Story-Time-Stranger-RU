@@ -11,17 +11,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 }
 
 $Payload = Join-Path $PSScriptRoot "payload"
-$Files = @(
-    "app_text01.dx11.mvgl",
-    "patch_text01.dx11.mvgl",
-    "addcont_01_text01.dx11.mvgl",
-    "addcont_02_text01.dx11.mvgl",
-    "addcont_03_text01.dx11.mvgl",
-    "addcont_05_text01.dx11.mvgl",
-    "addcont_07_text01.dx11.mvgl",
-    "addcont_12_text01.dx11.mvgl",
-    "addcont_17_text01.dx11.mvgl"
-)
+$Files = & (Join-Path $PSScriptRoot "translation_files.ps1")
+$Instructions = Join-Path $PSScriptRoot "INSTALL_RU.txt"
 
 foreach ($File in $Files) {
     if (-not (Test-Path -LiteralPath (Join-Path $Payload $File) -PathType Leaf)) {
@@ -43,11 +34,15 @@ try {
         $OutputStream, [IO.Compression.ZipArchiveMode]::Create, $true
     )
     try {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $Archive, $Instructions, "INSTALL_RU.txt", [IO.Compression.CompressionLevel]::Optimal
+        ) | Out-Null
         foreach ($File in $Files) {
+            $Folder = if ($File.StartsWith("addcont_")) { "DLC" } else { "gamedata" }
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                 $Archive,
                 (Join-Path $Payload $File),
-                "payload/$File",
+                "$Folder/$File",
                 [IO.Compression.CompressionLevel]::Optimal
             ) | Out-Null
         }
@@ -55,8 +50,9 @@ try {
         $Archive.Dispose()
     }
     $OutputStream.Dispose()
+    & (Join-Path $PSScriptRoot "verify_manual_package.ps1") -ArchivePath $TemporaryPath
     if ($Replace -and (Test-Path -LiteralPath $ArchivePath -PathType Leaf)) {
-        [IO.File]::Replace($TemporaryPath, $ArchivePath, $null)
+        [IO.File]::Replace($TemporaryPath, $ArchivePath, [NullString]::Value)
     } else {
         [IO.File]::Move($TemporaryPath, $ArchivePath)
     }

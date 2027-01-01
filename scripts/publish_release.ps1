@@ -1,6 +1,8 @@
 param(
     [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim(),
     [string]$NotesFile = "",
+    [switch]$WithInstaller,
+    [switch]$CheckLocal,
     [switch]$Prerelease,
     [switch]$ValidateOnly
 )
@@ -20,19 +22,44 @@ if ([string]::IsNullOrWhiteSpace($NotesFile)) {
 }
 $NotesFile = [System.IO.Path]::GetFullPath($NotesFile)
 
-$Assets = @(
-    (Join-Path $RepoRoot "dist\DSTS_RU_Installer_v$Version.exe"),
-    (Join-Path $RepoRoot "dist\DSTS_RU_Update_v$Version.zip"),
-    (Join-Path $RepoRoot "dist\DSTS_RU_Manual_v$Version.zip")
-)
+$Manual = Join-Path $RepoRoot "dist\DSTS_RU_Manual_v$Version.zip"
+$Assets = @($Manual)
+if ($WithInstaller) {
+    $Installer = Join-Path $RepoRoot "dist\DSTS_RU_Installer_v$Version.exe"
+    $Assets += $Installer
+}
 
 if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
     throw "Release notes were not found: $NotesFile"
 }
+$Checksums = Get-Content -LiteralPath (Join-Path $RepoRoot "CHECKSUMS.sha256")
+$Notes = Get-Content -LiteralPath $NotesFile -Raw -Encoding UTF8
 foreach ($Asset in $Assets) {
     if (-not (Test-Path -LiteralPath $Asset -PathType Leaf)) {
         throw "Release asset was not found: $Asset"
     }
+    $Digest = (Get-FileHash -LiteralPath $Asset -Algorithm SHA256).Hash
+    if ("$Digest  dist/$(Split-Path -Leaf $Asset)" -notin $Checksums) {
+        throw "Release checksum mismatch: $Asset"
+    }
+    if ($Asset -eq $Manual -and $Notes -match '(?i)\b[0-9a-f]{64}\b' -and $Notes -notmatch $Digest) {
+        throw "Update the manual ZIP checksum in the release notes."
+    }
+}
+& (Join-Path $RepoRoot "installer\verify_manual_package.ps1") -ArchivePath $Manual
+if ($WithInstaller) {
+    if ((Get-Item -LiteralPath $Installer).VersionInfo.FileVersion -ne "$Version.0") {
+        throw "Wrong installer version."
+    }
+    $Signature = Get-AuthenticodeSignature -LiteralPath $Installer
+    if ($Signature.Status -ne "Valid") {
+        Write-Warning "Installer signature status: $($Signature.Status). Default publication includes only the manual ZIP."
+    }
+}
+if ($CheckLocal) {
+    Write-Host "Local files verified for $Title"
+    $Assets | ForEach-Object { Write-Host (Split-Path -Leaf $_) }
+    return
 }
 
 & gh auth status | Out-Null
@@ -70,7 +97,7 @@ if ($ValidateOnly) {
 
 $Arguments = @("release", "create", $Tag)
 $Arguments += $Assets
-$Arguments += @("--title", $Title, "--notes-file", $NotesFile)
+$Arguments += @("--verify-tag", "--title", $Title, "--notes-file", $NotesFile)
 if ($Prerelease) {
     $Arguments += "--prerelease"
 }

@@ -6,3 +6,4 @@
 *.csv text eol=lf
 *.ps1 text
 *.cmd text eol=crlf
+installer/INSTALL_RU.txt text eol=lf

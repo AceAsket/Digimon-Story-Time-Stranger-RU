@@ -2,6 +2,7 @@ param(
     [string]$Version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\VERSION") -Raw).Trim(),
     [string[]]$Package = @(),
     [switch]$SkipPayloadPack,
+    [switch]$WithInstaller,
     [switch]$PreflightOnly,
     [string]$PythonExe = $env:DSTS_PYTHON
 )
@@ -9,6 +10,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ($Version -ne (Get-Content -LiteralPath (Join-Path $RepoRoot "VERSION") -Raw).Trim()) {
+    throw "Release version must match VERSION."
+}
 
 function Resolve-PythonRunner([string]$Requested) {
     $candidates = @()
@@ -61,6 +65,8 @@ $MojibakeCount = 0
 $MojibakeSamples = @()
 $CsvRoot = Join-Path $RepoRoot "csv"
 foreach ($File in Get-ChildItem -LiteralPath $CsvRoot -Recurse -Filter "000_Sheet1.csv") {
+    # Local unpack output is ignored. The packed app tables have their own verification.
+    if ($File.FullName.StartsWith("$CsvRoot\app_text01\", [StringComparison]::OrdinalIgnoreCase)) { continue }
     $LineNumber = 0
     foreach ($Line in Get-Content -LiteralPath $File.FullName -Encoding UTF8) {
         $LineNumber++
@@ -96,16 +102,6 @@ if ($PreflightOnly) {
     exit 0
 }
 
-$NativeInputDir = Join-Path $RepoRoot "native\name_input_fix"
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $NativeInputDir "build.ps1")
-if ($LASTEXITCODE -ne 0) {
-    throw "Cyrillic name-input hook build failed."
-}
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $NativeInputDir "test.ps1")
-if ($LASTEXITCODE -ne 0) {
-    throw "Cyrillic name-input hook verification failed."
-}
-
 if (-not $SkipPayloadPack) {
     $workflowArgs = @{
         Mode = "pack"
@@ -119,25 +115,19 @@ if (-not $SkipPayloadPack) {
     if ($LASTEXITCODE -ne 0) {
         throw "Payload pack failed."
     }
-
-    $PayloadVerifier = Join-Path $PSScriptRoot "verify_release_payload_v114.py"
-    & $ResolvedPython @PythonPrefix $PayloadVerifier
-    $PayloadVerifierExit = $LASTEXITCODE
-    if ($PayloadVerifierExit -ne 0) {
-        throw "Packed payload verification failed (exit $PayloadVerifierExit); installer was not built."
-    }
 }
 
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot "installer\build_installer.ps1") -Version $Version -SkipInstallerZip
+$PayloadVerifier = Join-Path $PSScriptRoot "verify_release_payload_v114.py"
+& $ResolvedPython @PythonPrefix $PayloadVerifier --translation-only
 if ($LASTEXITCODE -ne 0) {
-    throw "Installer build failed."
+    throw "Packed translation verification failed (exit $LASTEXITCODE)."
 }
 
 & (Join-Path $RepoRoot "installer\build_manual_package.ps1") -Replace
 
-powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "update_checksums.ps1") -ReleaseVersion $Version
-if ($LASTEXITCODE -ne 0) {
-    throw "Checksum update failed."
+if ($WithInstaller) {
+    & (Join-Path $RepoRoot "installer\build_installer.ps1") -Version $Version
 }
+& (Join-Path $PSScriptRoot "update_checksums.ps1") -ReleaseVersion $Version
 
 Write-Host "Release build complete for version $Version."
